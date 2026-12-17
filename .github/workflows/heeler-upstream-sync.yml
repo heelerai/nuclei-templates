@@ -39,13 +39,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Prints the tree main should have when it mirrors upstream commit $1.
-          # A private index leaves the checkout untouched and never merges, so there is no conflict to resolve.
-          # Callers run this inside $(...), where errexit is off, so every step is chained explicitly:
-          # a partly filtered tree must never come out of here.
+          # Prints the tree main should have when it mirrors upstream commit $1; a private index means no merge.
           fork_tree() {
             local idx tree rc=0
             idx=$(mktemp -u)
+            # errexit is off inside $(...), so the steps are chained: a partly filtered tree must never come out.
             # shellcheck disable=SC2086 # FORK_PATHS is a word list
             tree=$(
               export GIT_INDEX_FILE=$idx
