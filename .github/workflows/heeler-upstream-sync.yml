@@ -19,6 +19,8 @@ jobs:
       UPSTREAM_URL: https://github.com/projectdiscovery/nuclei-templates.git
       # The fork's own files: main is upstream's tree without .github, plus exactly these.
       FORK_PATHS: .github/workflows/heeler-upstream-sync.yml HEELER.md
+      BOT_NAME: heeler-ci-bot[bot]
+      BOT_EMAIL: 335793671+heeler-ci-bot[bot]@users.noreply.github.com
     steps:
       - name: Mint a CI App token
         id: app-token
@@ -26,7 +28,7 @@ jobs:
         with:
           app-id: ${{ vars.HEELER_CI_APP_ID }}
           private-key: ${{ secrets.HEELER_CI_APP_PRIVATE_KEY }}
-          # No workflows permission: a sync never touches .github/workflows, and GitHub refuses a push that would.
+          # No workflows permission: a sync pushes only the fork's own commit, which never changes a workflow file.
           permission-contents: write
 
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
@@ -66,7 +68,18 @@ jobs:
 
           git fetch --no-tags "$UPSTREAM_URL" main
           up=$(git rev-parse FETCH_HEAD)
-          base=$(git merge-base origin/main "$up")
+          # Each sync commit records the upstream commit it mirrors. The trailer is read only from a commit whose author
+          # email is the bot's, so a hand commit by anyone else cannot move the base and hide a hand edit.
+          bot_re=$(printf '%s' "<$BOT_EMAIL>" | sed 's/[][\\.*^$]/\\&/g')
+          base=$(git log -1 --basic-regexp --author="$bot_re" --grep='^Upstream-Commit: ' \
+            --format='%(trailers:key=Upstream-Commit,valueonly)' origin/main)
+          if [ -z "$base" ]; then
+            # Before the first sync, main still shares history with upstream.
+            base=$(git merge-base origin/main "$up")
+          elif ! [[ "$base" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$base" "$up" 2>/dev/null; then
+            echo "main's last Upstream-Commit trailer ($base) is not an upstream commit at or before $up" >&2
+            exit 1
+          fi
 
           # main must be an untouched mirror of the upstream commit it last took; a hand edit is never overwritten silently.
           expected=$(fork_tree "$base")
@@ -99,12 +112,11 @@ jobs:
             exit 1
           fi
           commit=$(
-            GIT_AUTHOR_NAME="heeler-ci-bot[bot]" \
-            GIT_AUTHOR_EMAIL="335793671+heeler-ci-bot[bot]@users.noreply.github.com" \
-            GIT_COMMITTER_NAME="heeler-ci-bot[bot]" \
-            GIT_COMMITTER_EMAIL="335793671+heeler-ci-bot[bot]@users.noreply.github.com" \
-            git commit-tree "$tree" -p origin/main -p "$up" \
-              -m "Merge projectdiscovery/nuclei-templates main at ${up:0:12}"
+            GIT_AUTHOR_NAME=$BOT_NAME GIT_AUTHOR_EMAIL=$BOT_EMAIL \
+            GIT_COMMITTER_NAME=$BOT_NAME GIT_COMMITTER_EMAIL=$BOT_EMAIL \
+            git commit-tree "$tree" -p origin/main \
+              -m "Sync projectdiscovery/nuclei-templates main at ${up:0:12}" \
+              -m "Upstream-Commit: $up"
           )
           # Never force: if main moved since checkout, fail and let the next run retry.
           git push origin "$commit:refs/heads/main"
